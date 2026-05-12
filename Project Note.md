@@ -1,6 +1,6 @@
 We will use the pre-built Wazuh OVA to reduce working and presentation time.
 
-The presentation plan is to demo with 3 VMs, 1 for Wazuh, 1 for a Linux Agent and 1 for an attacker machine.
+The presentation plan is to demo with 2 VMs, 1 for Wazuh, 1 for a Linux Agent.
 
 Wazuh
  OS: Amazon Linux 2023
