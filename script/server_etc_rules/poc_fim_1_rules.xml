@@ -1,0 +1,9 @@
+<group name="syscheck,">
+    <rule id="101000" level="11">
+        <if_sid>550</if_sid>
+        <field name="file">^/poc/fim/1/wf/cron.sh$</field>
+        <description>
+            Critical cron job script $(file) is tampered with.
+        </description>
+    </rule>
+</group>
