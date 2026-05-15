@@ -119,8 +119,197 @@ We will demonstrate a scenario
 	4. Let's pretend this script contains something, then we'll simulate an attack by changing this script
 	   ![[IMG_DE_FIM_1_3.png|586]]![[IMG_DE_FIM_1_4.png]]![[IMG_DE_FIM_1_5.png]]
 	5. It works!
+#### Active Response
+Besides monitoring Wazuh could also perform a certain action after some certain rules are triggered, this is called an Active Response.
 
+Let's demonstrate this using the previous scenario, when an attacker is able to change a script on our server usually they have access to one of our user account on the server.  For example, the attacker successfully gained a reverse shell to our user account that's hosting our web and they found another vulnerability to chain, escalating their privileges so that they are able to edit that script but stay on the same account. 
 
+Wazuh could help us further by performing an Active Response in the form of disabling the account and kicking the attacker (and everyone) out of the account
+1. Let's setup our active response, active response works by executing an executable through a command. Wazuh already has a default executable for disabling account, it's called `disable-account`. So now let's check the command, active response and command is defined on the `/var/ossec/etc/ossec.conf` file on the Wazuh Server. ![[IMG_DE_AR_1_1.png]]
+   It's already defined! Now let's check the active response
+   ![[IMG_DE_AR_1_2.png]]
+   It's not defined yet
+   
+2. So next, let's define the active response (Don't forget to restart the manager after!)
+   ```xml
+	<active-response>
+	    <disabled>no</disabled>
+	    <command>disable-account</command>
+	    <location>local</location>
+	    <rules_id>101000</rules_id>
+	    <timeout>86400</timeout>
+	</active-response>
+   ```
+   This active response will trigger when rule `101000` is triggered (our previous rules that we define), it will then call the `disable-account` which executes the `disable-account` executable, it will be executed locally meaning only on the agent where the rule is triggered (unlike `all` where it will executes on all agent, but in this case since our account only exists locally, the option `local` is the most fitting one), and revert the active response (enabling the account) after a day (86400 seconds) for proper handling by the SOC team. 
+   
+   But where would `disable-account` get the information on which account to disable? We can get it by using whodata on our FIM configuration like this
+   ```xml
+   <directories realtime="yes" check_all="yes" report_changes="yes" whodata="yes">/poc/fim/1/wf</directories>
+   ```
+   But Wazuh's `whodata` relies on Linux's `auditd` program, which we don't currently have. So let's install it, `sudo apt-get install auditd` and `sudo apt-get install audispd-plugins` After installing the plugin don't forget to restart our auditd service and our Wazuh Agent as well. 
+   
+3. Now let's create an account to test this!
+   ![[IMG_DE_AR_1_3.png]]
+
+4. Now we'll pretend that we're an attacker and somehow gained access to the user for the web server, and we also find a way to change our `cron.sh` script.![[IMG_DE_AR_1_4.png]]![[IMG_DE_AR_1_5.png]]
+   We can see that now our logs is enriched with data from `auditd` but our active response is still not triggered. After further research, we can see [here](https://github.com/wazuh/wazuh/blob/v4.14.5/src/active-response/active_responses.c) that the default Wazuh active response binary uses `get_username_from_json` function which takes the username from `dstuser` field, while our user is on the `syscheck.audit.user.name` field.
+   
+5. Well, this won't work. So I'll create a custom program for disabling the user and while we're at it, let's make it so it replaces the `cron.sh` script with a backup! I'll write the script in python for the sake of simplicity. We'll need to give it `750` permission and set its owner to `root:wazuh`. The script is an stateful active response script, this means unlike stateless that can only perform one action, this script would be able to perform a second action after a specific period of time.
+   ```python
+#!/usr/bin/env python3
+
+import json
+import sys
+import subprocess
+import shutil
+import re
+
+LOG_FILE = '/var/ossec/logs/active-responses.log'
+SRC_BKP = '/poc/fim/1/bkp/cron.sh.bkp'
+DST_BKP = '/poc/fim/1/wf/cron.sh'
+
+def log(msg):
+  with open(LOG_FILE, 'a') as f:
+    f.write(f'{msg}\n')
+
+def read_input_json():
+  try:
+    return json.loads(sys.stdin.readline())
+  except Exception as e:
+    log(f'Error reading input json: {e}')
+    sys.exit(1)
+
+def get_command(data):
+  command = data.get('command')
+  if command is None:
+    log(f'Aborted: command field doesn\'exists.')
+    sys.exit(0)
+  return command
+
+def get_user(data):    
+  user = (
+    data
+    .get('parameters', {})
+    .get('alert', {})
+    .get('syscheck', {})
+    .get('audit', {})
+    .get('user', {})
+    .get('name')
+  )
+  if user is None:
+    log(f'Aborted: parameters.alert.syscheck.audit.user.name field doesn\'exists.')
+    sys.exit(0)
+  return user
+
+def valid_user(name):
+  return re.match(r'^[a-z_][a-z0-9_-]*[$]?$', name)
+
+def disable_user(name):
+  try:
+    subprocess.run(
+      ['usermod', '-L', name],
+      check=True
+    )
+    subprocess.run(
+      ['chage', '-E', '1', name],
+      check=True
+    )
+    subprocess.run(
+      ['pkill', '-KILL', '-u', name],
+      check=True
+    )
+    log(f'Disabled user: {name}')
+  except Exception as e:
+    log(f'Error disabling user \'{name}\': {e}')
+    sys.exit(1)
+
+def enable_user(name):
+  try:
+    subprocess.run(
+      ['usermod', '-U', name],
+      check=True
+    )
+    subprocess.run(
+      ['chage', '-E', '-1', name],
+      check=True
+    )
+    log(f'Enabled user: {name}')
+  except Exception as e:
+    log(f'Error enabling user \'{name}\': {e}')
+    sys.exit(1)
+    
+def push_backup():
+  try:
+    shutil.copy2(SRC_BKP, DST_BKP)
+    log(f'Copied {SRC_BKP} --> {DST_BKP}.')
+  except Exception as e:
+    log(f'Error copying backup script.')
+    sys.exit(1)
+    
+def main():
+  log('Start active response rule-101000-response.py')
+  protected_user = ['root', 'wazuh']
+  json_log = read_input_json()
+  command = get_command(json_log)
+  user = get_user(json_log)
+  log(f'Command: {command}')
+  log(f'User: {user}')
+  if user in protected_user:
+    log('Aborted: Targeted user is a protected user.')
+    sys.exit(0)
+  elif not valid_user(user):
+    log(f'Aborted: User \'{user}\' is invalid.')
+    sys.exit(0)
+  if command == 'add':
+    keys_msg = json.dumps({"version": 1,"origin":{"name": "rule-101000-response-py","module":"active-response"},"command":"check_keys","parameters":{"keys":[json_log.get("rule", {}).get("id")]}})
+    print(keys_msg, flush=True)
+    json_log2 = read_input_json()
+    command2 = get_command(json_log2)
+    if command2 != 'continue':
+      if command2 == 'abort':
+        log('Aborted: Command abort')
+        sys.exit(0)
+      else:
+        log(f'Unknown command: {command}')
+    disable_user(user)
+    push_backup()
+  elif command == 'delete':
+    enable_user(user)
+  else:
+    log(f'Unknown command: {command}')
+  log('End active response rule-101000-response.py')
+if __name__ == '__main__':
+  main()
+   ```
+   Don't forget we need configure the command, active response and create the backup file `/poc/fim/1/bkp/cron.sh.bkp` as well. I'll put a smaller value for the timeout so we don't have to wait forever to test.
+   ```xml
+   <command>
+	   <name>rule-101000-response-py</name>
+	   <executable>rule-101000-response.py</executable>
+	   <timeout_allowed>yes</timeout_allowed>
+   </command>
+   ```
+   ```xml
+   	<active-response>
+	    <disabled>no</disabled>
+	    <command>rule-101000-response-py</command>
+	    <location>local</location>
+	    <rules_id>101000</rules_id>
+	    <timeout>30</timeout>
+	</active-response>
+   ```
+   ![[IMG_DE_AR_1_6.png]]
+   As always restart the Wazuh Agent and Wazuh Manager to apply our changes
+   
+6. Now let's test it! The expected result is when `webserver` modifies `cron.sh`, the account would be locked and all current user session would be terminated before the backup file is pushed, since the `cron.sh.bkp` file is configured with `700` permission and it's owned by root, webserver shouldn't be able to access or tamper with the newly pushed backup `cron.sh` and of course after 30 seconds the account would be back up!
+   
+   Let's use `webserver` to modify `cron.sh`![[IMG_DE_AR_1_7.png]]![[IMG_DE_AR_1_8.png]]
+   ![[IMG_DE_AR_1_9.png]]
+   As we can see, our active response works properly, the user's session is killed and the account is locked, the backup file is also pushed. Now let's wait 30 seconds and see if the account would be back up!
+   ![[IMG_DE_AR_1_10.png]]![[IMG_DE_AR_1_11.png]]
+   It's up again! But as we can see, there's 2 alerts even though we only edited it once. That's because when we push the back up, we're applying changes as well as the script (that's ran by root)![[IMG_DE_AR_1_12.png]]
+   
+6. To prevent this and reduce noises we can override rule 101000 with another rule (just like we override rule 550 with rule 101000), this rule would be triggered when the user field is `root` and it would be level 0 so it doesn't trigger an alert. But that's not the topic of this section, so I won't be demonstrating it
 ***
 <h1 align="center">Contribution Sheet</h1>
 <table style="width: 100%;">
@@ -141,6 +330,11 @@ We will demonstrate a scenario
 <th style="text-align: center;">12/05/2026</th>
 <th style="text-align: center;">Liauw, Jeremy Marvelle</th>
 <th>PoC - File Integrity Monitoring</th>
+</tr>
+<tr>
+<th style="text-align: center;">15/05/2026</th>
+<th style="text-align: center;">Liauw, Jeremy Marvelle</th>
+<th>PoC - Active Response</th>
 </tr>
 <tr>
 <th style="text-align: center;">a</th>
