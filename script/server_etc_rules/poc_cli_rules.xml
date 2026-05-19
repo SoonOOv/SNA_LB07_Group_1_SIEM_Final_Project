@@ -1,0 +1,7 @@
+<group name="MyAPPInventory,">
+    <rule id="102000" level="5">
+        <decoded_as>MyAPPInventory</decoded_as>
+        <field name="result">denied</field>
+        <description>$(dstuser)'s "$(action)" action were denied because "$(message)"</description>
+    </rule>
+</group>
