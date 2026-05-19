@@ -9,13 +9,25 @@
 </div>
 ***
 <h1 align="center">Project Summary</h1>
-Summary
+In this project we will be demonstrating a SIEM program called Wazuh. This project involved deploying and configuring Wazuh environment, both server and agent on two virtual machines to create a simple simulation of a real world SIEM setup, one configured as the Wazuh Server while the other configured as the endpoint with Wazuh Agent while at the same time acting as a mock attacker machine.
+
+The objective of this project is to demonstrate some of Wazuh's capabilities within a safe, legal and controlled environment. This project demonstrated the following capabilities:
+- File Integrity Monitoring
+  Configured Wazuh to monitor critical directory and file for unauthorized modifications. Alerts were generated in real time whenever the monitored file were modified, showcasing Wazuh capability to detect tampering.
+  
+- Active Response
+  Implemented automated response action to security event, specifically the file integrity monitoring security event. Wazuh triggered the pre-defined response correctly and automatically whenever the security events were generated, demonstrating automated threat mitigation and endpoint protection capabilities that Wazuh has.
+  
+- Custom Log Integration
+  Integrated a custom log into Wazuh by creating custom decoders and rules to parse custom log and generate alerts, proving Wazuh's capabilities to handle non-standard log messages and become a spot for centralized monitoring and analysis.
+  
+Throughout this project, attack simulations were carried and security events were generated to validate detection accuracy, alert generation and response workflows. This project provided practical experience in managing a SIEM within a virtualized lab environment utilizing Wazuh and VMware.
 ***
 <h1 align="center">Documentation</h1>
 ### Planning and Setup
 We're planning to show Wazuh's basic capabilities or functions as a SIEM by demonstrating an attack against a machine that's monitored by a Wazuh Agent. We'll be demonstrating a few types of attack against this machine and also demonstrate how Wazuh can help blue team with handling these attacks.
 
-We've decided to deploy our project using local VMs to cut cost, furthermore we will be using the pre-built Wazuh OVA (Amazon Linux 2023) file to reduce working time and presentation time in the future and as for the agent, we'll be using Ubuntu 22.04.
+We've decided to deploy our project using local VMs to cut cost, furthermore we will be using the pre-built Wazuh OVA (Amazon Linux 2023) file to reduce setup complexity and deployment time allowing us to put more focus on configuring Wazuh to demonstrate its security and monitoring capabilities and as for the agent, we'll be using Ubuntu 22.04.
 
 We'll collaborate on this project utilizing Github so we'll need to create a repository first.
 ![[IMG_Planning&Setup_1.png]]
@@ -309,7 +321,61 @@ if __name__ == '__main__':
    ![[IMG_DE_AR_1_10.png]]![[IMG_DE_AR_1_11.png]]
    It's up again! But as we can see, there's 2 alerts even though we only edited it once. That's because when we push the back up, we're applying changes as well as the script (that's ran by root)![[IMG_DE_AR_1_12.png]]
    
-6. To prevent this and reduce noises we can override rule 101000 with another rule (just like we override rule 550 with rule 101000), this rule would be triggered when the user field is `root` and it would be level 0 so it doesn't trigger an alert. But that's not the topic of this section, so I won't be demonstrating it
+7. To prevent this and reduce noises we can override rule 101000 with another rule (just like we override rule 550 with rule 101000), this rule would be triggered when the user field is `root` and it would be level 0 so it doesn't trigger an alert. But that's not the topic of this section, so I won't be demonstrating it
+   
+#### Custom Log Integration
+So far, all of our logs has been integrated by Wazuh by default. So what if we have a custom system that has a custom log or some non-standard applications that has its own logs? We can create custom decoders!
+
+Let's say we have a custom application with a custom logging and monitoring system that use this format
+```
+MyAPP - 2026-05-19 11:01:22 | page=inventory | level=ERROR | user=bob | action=delete_item | item_id=8764 | result=denied | message=This user doesn't own this item! |
+```
+By default Wazuh doesn't recognize our format, so we need to configure it first. We can configure it by setting up a custom decoder and put it at the `/var/ossec/etc/decoders` folder on our Wazuh server, we can use the default `local_decoder.xml` file or create our own.
+
+So, let's start
+1. We need to create a parent decoder first, this decoder will run `prematch` to classify the logs and to determine if the logs match our custom pattern.
+   ```xml
+   <decoder name="MyAPPInventory">
+	   <prematch>^MyAPP\.*$</prematch>
+   </decoder>
+   ```
+   Then we can restart our Wazuh Manager and run `/var/ossec/bin/wazuh-logtest` to test if our decoder works!![[IMG_CLI_1.png]]
+   As we can see the log matches our `MyAPPInventory` decoder that we just made.
+   
+2. After that we'll create a child decoder, this decoder would be ran if the parent decoder matched something and parse the information from the log for us.
+   ```xml
+   <decoder name="MyAPPInventory_child">
+	   <parent>MyAPPInventory</parent>
+	   <regex>^\w+\s-\s(\d\d\d\d-\d\d-\d\d\s\d\d:\d\d:\d\d)\s\|\spage=(\w+)\s\|\slevel=(\w+)\s\|\suser=(\w+)\s\|\saction=(\w+)\s\|\sitem_id=(\d+)\s\|\sresult=(\w+)\s\|\smessage=(\.+)\s\|$</regex>
+	   <order>log_time,page,level,user,action,item_id,result,message</order>
+   </decoder>
+   ```
+![[IMG_CLI_2.png]]
+As we can see again, now that we have configured our child decoder our data were parsed successfully!
+
+3. Now let's make a rule that would respond to this decoded logs
+   ```xml
+   <group name="MyAPPInventory,">
+	   <rule id="102000" level="5">
+		   <decoded_as>MyAPPInventory</decoded_as>
+		   <field name="result">denied</field>
+		   <description>$(dstuser)'s "$(action)" action were denied because "$(message)"</description>
+	   </rule>
+   </group>
+   ```
+   We can test it again using `wazuh-logtest`.![[IMG_CLI_3.png]]
+   It works! Our new rule would be called everytime a log is decoded using our `MyAPPInventory` decoder (with the added field condition).
+   
+4. Now since I don't have this `MyAPP`application (and I won't be making one), we'll just mock the log system, first we have to create a place to store the log file on our client. I'll use `/var/log/MyAPP.log` (Don't forget to set proper permission as well), now we have to tell Wazuh to consider this file as a log, we'll do this by adding this `localfile` section to our `ossec.conf` file on our Wazuh Agent.
+   ```xml
+   <localfile>
+   	   <log_format>syslog</log_format>
+	   <location>/var/log/MyAPP.log</location>
+   </localfile>
+   ```
+   
+5. Lastly, let's do the mock test and see if it appears on the dashboard![[IMG_CLI_4.png]]![[IMG_CLI_5.png]]![[IMG_CLI_6.png]]
+   We can see that our custom log is now integrated with the Wazuh Dashboard as well.
 ***
 <h1 align="center">Contribution Sheet</h1>
 <table style="width: 100%;">
@@ -332,14 +398,15 @@ if __name__ == '__main__':
 <th>PoC - File Integrity Monitoring</th>
 </tr>
 <tr>
+<tr>
 <th style="text-align: center;">15/05/2026</th>
 <th style="text-align: center;">Liauw, Jeremy Marvelle</th>
 <th>PoC - Active Response</th>
 </tr>
 <tr>
-<th style="text-align: center;">a</th>
-<th style="text-align: center;">b</th>
-<th>c</th>
+<th style="text-align: center;">19/05/2026</th>
+<th style="text-align: center;">Liauw, Jeremy Marvelle</th>
+<th>Summary and PoC - Custom Log Integration</th>
 </tr>
 </tbody>
 </table>

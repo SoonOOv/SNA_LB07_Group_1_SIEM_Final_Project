@@ -1,0 +1,8 @@
+<decoder name="MyAPPInventory">
+    <prematch>^MyAPP\.*$</prematch>
+</decoder>
+<decoder name="MyAPPInventory_child">
+    <parent>MyAPPInventory</parent>
+    <regex>^\w+\s-\s(\d\d\d\d-\d\d-\d\d\s\d\d:\d\d:\d\d)\s\|\spage=(\w+)\s\|\slevel=(\w+)\s\|\suser=(\w+)\s\|\saction=(\w+)\s\|\sitem_id=(\d+)\s\|\sresult=(\w+)\s\|\smessage=(\.+)\s\|$</regex>
+    <order>log_time,page,level,user,action,item_id,result,message</order>
+</decoder>
